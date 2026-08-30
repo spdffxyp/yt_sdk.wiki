@@ -223,7 +223,8 @@ WantedBy=multi-user.target
 EOF
 
 # 启用关机守护服务
-systemctl enable dkms-reboot-guard.service
+# 实测不需要，所以默认不开启，可以按需开启
+# systemctl enable dkms-reboot-guard.service
 ```
 
 ---
