@@ -112,6 +112,8 @@ sudo mkdir -p ~/fnos_work/target_root/usr/src/r8125-9.018.00
 sudo git clone --single-branch -b G98 --depth 1 https://github.com/spdffxyp/realtek-r8125-dkms ~/fnos_work/target_root/usr/src/r8125-9.018.00/
 ```
 
+> **注意（RTNL 锁修复）**：请确保 `yt921x` 源码中 `yt921x_dsa_port_setup` 函数在调用 `netdev_update_features(dev)` 及修改 `wanted_features` 前后已包含 `rtnl_lock()` 和 `rtnl_unlock()`，以消除内核 `RTNL: assertion failed` 刷屏警告。
+
 ---
 
 ### 4.3 chroot 进入目标 ARM64 系统
