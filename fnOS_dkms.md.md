@@ -237,11 +237,15 @@ EOF
 
 ```bash
 tee /etc/udev/rules.d/99-dsa-master.rules << 'EOF'
-# 1. 根据硬件物理基地址固定重命名
-SUBSYSTEM=="net", KERNELS=="fe1b0000.ethernet", NAME="dsa-master0"
-SUBSYSTEM=="net", KERNELS=="fe1c0000.ethernet", NAME="dsa-master1"
+# 1. 根据硬件物理基地址固定重命名dsa cpu口
+SUBSYSTEM=="net", ACTION=="add", KERNELS=="fe1b0000.ethernet", NAME="dsa-master0"
+SUBSYSTEM=="net", ACTION=="add", KERNELS=="fe1c0000.ethernet", NAME="dsa-master1"
 
-# 2. 对重命名后的 dsa-master* 始终标记为非托管（对 add/move/change 全部事件生效）
+# 2. 重命名2.5G网口
+SUBSYSTEM=="net", ACTION=="add", KERNELS=="0002:21:00.0", NAME="2G5p1"
+SUBSYSTEM=="net", ACTION=="add", KERNELS=="0003:31:00.0", NAME="2G5p2"
+
+# 3. 对重命名后的 dsa-master* 始终标记为非托管（对 add/move/change 全部事件生效）
 SUBSYSTEM=="net", KERNEL=="dsa-master*", ENV{NM_UNMANAGED}="1"
 EOF
 ```
@@ -257,8 +261,77 @@ EOF
 
 ---
 
+### 4.9 注入动态钩子：全自动在前端 Web 隐藏非托管网口（在 chroot 环境下运行）
 
-### 4.9 镜像瘦身与历史痕迹清理（在 chroot 环境下运行）
+由于 fnOS 闭源 C++ 网络服务（`network_service`）会将底层拥有真实硬件节点的设备无条件列入网页端，导致未配 IP 的 `unmanaged` 端口（如 `dsa-master0/1`）在页面上永远显示为“连接中...”。
+
+通过编译极简 C 共享库拦截 `nm_device_is_software`，**凡是在 NetworkManager 中被标记为 `unmanaged` 的网口，自动对前端 Web 界面隐形**：
+
+#### 1. 编译零依赖动态钩子库
+
+```bash
+cat << 'EOF' > /tmp/dsa_hide.c
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+
+#define NM_DEVICE_STATE_UNMANAGED 10
+
+typedef int (*orig_is_software_t)(void *dev);
+typedef int (*orig_get_managed_t)(void *dev);
+typedef int (*orig_get_state_t)(void *dev);
+
+int nm_device_is_software(void *dev) {
+    static orig_is_software_t orig_is_software = NULL;
+    static orig_get_managed_t orig_get_managed = NULL;
+    static orig_get_state_t orig_get_state = NULL;
+
+    if (!orig_is_software) {
+        orig_is_software = (orig_is_software_t)dlsym(RTLD_NEXT, "nm_device_is_software");
+        orig_get_managed = (orig_get_managed_t)dlsym(RTLD_NEXT, "nm_device_get_managed");
+        orig_get_state   = (orig_get_state_t)dlsym(RTLD_NEXT, "nm_device_get_state");
+    }
+
+    if (dev) {
+        // 核心判断 1：如果是 unmanaged 设备（未托管），直接向 network_service 伪装为虚拟设备（跳过显示）
+        if (orig_get_managed && orig_get_managed(dev) == 0) {
+            return 1;
+        }
+
+        // 核心判断 2：如果状态是 NM_DEVICE_STATE_UNMANAGED (10)，同样跳过
+        if (orig_get_state && orig_get_state(dev) == NM_DEVICE_STATE_UNMANAGED) {
+            return 1;
+        }
+    }
+
+    // 其他正常受管设备，调用原生检测
+    if (orig_is_software) {
+        return orig_is_software(dev);
+    }
+    return 0;
+}
+EOF
+
+# 编译为共享库并安装至 /usr/local/lib/
+gcc -shared -fPIC -O2 -o /usr/local/lib/libdsa_hide.so /tmp/dsa_hide.c -ldl
+rm -f /tmp/dsa_hide.c
+```
+
+#### 2. 注入到 `network_service` 的 systemd 服务中
+
+```bash
+mkdir -p /etc/systemd/system/network_service.service.d/
+
+tee /etc/systemd/system/network_service.service.d/override.conf << 'EOF'
+[Service]
+Environment="LD_PRELOAD=/usr/local/lib/libdsa_hide.so"
+EOF
+```
+
+---
+
+
+### 4.10 镜像瘦身与历史痕迹清理（在 chroot 环境下运行）
 
 为了避免操作记录和缓存留在最终镜像中，在退出前执行清理：
 
@@ -319,7 +392,11 @@ sudo losetup -d /dev/loop0
    # 查看网络端口初始化状态
    ip link
    ```
-   
+3. **Web 页面验证**：
+   登录飞牛 OS 网页端（系统设置 $\rightarrow$ 网络设置），界面将**自动隐藏 `dsa-master0/1`**，只显示整洁的 10 个物理网口（2个 2.5G 网卡 + 8个 LAN 子端口）。
+4. **OTA 升级验证**：
+   直接在 fnOS Web 页面点击「系统升级」，升级并自动重启后，运行 `dkms status` 与 `uname -r`，验证新内核驱动是否已全自动就绪。
+
 ---
 
 ## -1. 命令行记录
