@@ -261,6 +261,16 @@ unmanaged-devices=interface-name:dsa-master*
 EOF
 ```
 
+#### 3. 禁用 trim_nic_name_consistency服务
+
+1.2.0602系统中存在`trim_nic_name_consistency`服务，会对根据`/usr/trim/etc/trim_nic_name_consistency.conf`文件对网卡进行命名，所以需要禁用这个服务
+
+```bash
+systemctl stop trim_nic_name_consistency.service
+systemctl disable trim_nic_name_consistency.service
+systemctl mask trim_nic_name_consistency.service
+```
+
 ---
 
 ### 4.9 注入动态钩子：全自动在前端 Web 隐藏非托管网口（在 chroot 环境下运行）
